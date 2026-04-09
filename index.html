@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Truck Sales Pro</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <nav class="sidebar">
+        <div class="logo">
+            <span class="logo-icon">🚛</span>
+            <h1>Truck Sales Pro</h1>
+        </div>
+        <ul class="nav-links">
+            <li><a href="#" class="nav-link active" data-page="dashboard">Dashboard</a></li>
+            <li><a href="#" class="nav-link" data-page="inventory">Inventory</a></li>
+            <li><a href="#" class="nav-link" data-page="add-truck">Add Truck</a></li>
+            <li><a href="#" class="nav-link" data-page="sales">Sales</a></li>
+        </ul>
+    </nav>
+
+    <main class="content">
+        <!-- Dashboard Page -->
+        <section id="page-dashboard" class="page active">
+            <h2>Dashboard</h2>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <span class="stat-label">Total Trucks</span>
+                    <span class="stat-value" id="stat-total-trucks">0</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Available</span>
+                    <span class="stat-value" id="stat-available">0</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Sold</span>
+                    <span class="stat-value" id="stat-sold">0</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Total Revenue</span>
+                    <span class="stat-value" id="stat-revenue">$0</span>
+                </div>
+            </div>
+            <div class="recent-section">
+                <h3>Recent Sales</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Truck</th>
+                            <th>Buyer</th>
+                            <th>Price</th>
+                        </tr>
+                    </thead>
+                    <tbody id="recent-sales-body"></tbody>
+                </table>
+                <p class="empty-state" id="no-recent-sales">No sales recorded yet.</p>
+            </div>
+        </section>
+
+        <!-- Inventory Page -->
+        <section id="page-inventory" class="page">
+            <h2>Inventory</h2>
+            <div class="toolbar">
+                <input type="text" id="search-inventory" placeholder="Search trucks..." class="search-input">
+                <select id="filter-status" class="filter-select">
+                    <option value="all">All Status</option>
+                    <option value="available">Available</option>
+                    <option value="sold">Sold</option>
+                </select>
+            </div>
+            <div class="truck-grid" id="truck-grid"></div>
+            <p class="empty-state" id="no-trucks">No trucks in inventory. Add one to get started!</p>
+        </section>
+
+        <!-- Add Truck Page -->
+        <section id="page-add-truck" class="page">
+            <h2>Add New Truck</h2>
+            <form id="add-truck-form" class="form-card">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="truck-make">Make</label>
+                        <input type="text" id="truck-make" required placeholder="e.g. Freightliner">
+                    </div>
+                    <div class="form-group">
+                        <label for="truck-model">Model</label>
+                        <input type="text" id="truck-model" required placeholder="e.g. Cascadia">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="truck-year">Year</label>
+                        <input type="number" id="truck-year" required min="1990" max="2027" placeholder="e.g. 2024">
+                    </div>
+                    <div class="form-group">
+                        <label for="truck-mileage">Mileage</label>
+                        <input type="number" id="truck-mileage" required min="0" placeholder="e.g. 50000">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="truck-price">Price ($)</label>
+                        <input type="number" id="truck-price" required min="0" step="0.01" placeholder="e.g. 85000">
+                    </div>
+                    <div class="form-group">
+                        <label for="truck-condition">Condition</label>
+                        <select id="truck-condition" required>
+                            <option value="">Select condition</option>
+                            <option value="New">New</option>
+                            <option value="Excellent">Excellent</option>
+                            <option value="Good">Good</option>
+                            <option value="Fair">Fair</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="truck-description">Description</label>
+                    <textarea id="truck-description" rows="3" placeholder="Optional details about the truck..."></textarea>
+                </div>
+                <button type="submit" class="btn btn-primary">Add Truck</button>
+            </form>
+        </section>
+
+        <!-- Sales Page -->
+        <section id="page-sales" class="page">
+            <h2>Record a Sale</h2>
+            <form id="record-sale-form" class="form-card">
+                <div class="form-group">
+                    <label for="sale-truck">Select Truck</label>
+                    <select id="sale-truck" required>
+                        <option value="">Choose an available truck...</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="sale-buyer">Buyer Name</label>
+                        <input type="text" id="sale-buyer" required placeholder="e.g. John Smith">
+                    </div>
+                    <div class="form-group">
+                        <label for="sale-price">Sale Price ($)</label>
+                        <input type="number" id="sale-price" required min="0" step="0.01" placeholder="e.g. 82000">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="sale-date">Sale Date</label>
+                    <input type="date" id="sale-date" required>
+                </div>
+                <button type="submit" class="btn btn-primary">Record Sale</button>
+            </form>
+            <div class="recent-section" style="margin-top: 2rem;">
+                <h3>Sales History</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Truck</th>
+                            <th>Buyer</th>
+                            <th>Sale Price</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sales-history-body"></tbody>
+                </table>
+                <p class="empty-state" id="no-sales-history">No sales recorded yet.</p>
+            </div>
+        </section>
+    </main>
+
+    <!-- Delete Confirmation Modal -->
+    <div class="modal-overlay" id="modal-overlay">
+        <div class="modal">
+            <h3>Confirm Delete</h3>
+            <p>Are you sure you want to remove this truck from inventory?</p>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" id="modal-cancel">Cancel</button>
+                <button class="btn btn-danger" id="modal-confirm">Delete</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
