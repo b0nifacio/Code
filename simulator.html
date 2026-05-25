@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Collective Wealth Stewardship Pool Simulator</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/recharts@2.8.0/umd/Recharts.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 14px; }
+    body {
+      background: #0D1B0F;
+      color: #D4EDDA;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0D1B0F; }
+    ::-webkit-scrollbar-thumb { background: #2D5A30; border-radius: 3px; }
+    input[type=range] {
+      -webkit-appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 2px;
+      background: #2D5A30;
+      outline: none;
+      cursor: pointer;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #52B788;
+      cursor: pointer;
+      box-shadow: 0 0 0 2px #0D1B0F, 0 0 0 4px #52B788;
+    }
+    input[type=range].gold::-webkit-slider-thumb { background: #F59E0B; box-shadow: 0 0 0 2px #0D1B0F, 0 0 0 4px #F59E0B; }
+    input[type=range].gold { background: #5a4000; }
+    input[type=number] {
+      background: #1E3322;
+      border: 1px solid #2D5A30;
+      border-radius: 6px;
+      color: #D4EDDA;
+      padding: 6px 10px;
+      font-size: 13px;
+      width: 100%;
+      outline: none;
+    }
+    input[type=number]:focus { border-color: #52B788; }
+    select {
+      background: #1E3322;
+      border: 1px solid #2D5A30;
+      border-radius: 6px;
+      color: #D4EDDA;
+      padding: 6px 10px;
+      font-size: 13px;
+      outline: none;
+      cursor: pointer;
+      width: 100%;
+    }
+    .recharts-tooltip-wrapper { z-index: 100; }
+    @media (max-width: 900px) {
+      .layout { flex-direction: column !important; }
+      .sidebar { width: 100% !important; max-height: none !important; position: static !important; overflow-y: visible !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+const { useState, useMemo, useCallback, useRef } = React;
+const {
+  LineChart, Line, BarChart, Bar, AreaChart, Area,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend,
+  ResponsiveContainer, ReferenceLine
+} = Recharts;
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const MONTHS = 60;
+const C = {
+  bg: '#0D1B0F',
+  bgCard: '#111E13',
+  bgInput: '#1E3322',
+  border: '#2D5A30',
+  green: '#52B788',
+  greenDark: '#2D6A4F',
+  greenMid: '#40916C',
+  gold: '#F59E0B',
+  goldLight: '#FCD34D',
+  teal: '#06B6D4',
+  tealLight: '#67E8F9',
+  offWhite: '#D4EDDA',
+  muted: '#6B8F6E',
+  red: '#EF4444',
+  yellow: '#FBBF24',
+  flat: '#F59E0B',
+  linear: '#52B788',
+  exp: '#06B6D4',
+};
+
+// ─── FINANCIAL ENGINE ─────────────────────────────────────────────────────────
+function getLoopCount(risk) {
+  return risk === 'conservative' ? 2 : risk === 'moderate' ? 4 : 6;
+}
+
+function computeLoopMultiplier(ltv, loops) {
+  const l = ltv / 100;
+  if (Math.abs(l - 1) < 1e-9) return loops + 1;
+  return (1 - Math.pow(l, loops + 1)) / (1 - l);
+}
+
+function getSupporters(month, scenario, { initialSupporters, monthlyAdd, expGrowthRate }) {
+  if (scenario === 'flat') return initialSupporters;
+  if (scenario === 'linear') return Math.max(0, initialSupporters + month * monthlyAdd);
+  return initialSupporters * Math.pow(1 + expGrowthRate / 100, month);
+}
+
+function runScenario(params, scenario, withThreshold) {
+  const {
+    initialSupporters, avgDonation, monthlyAdd, expGrowthRate,
+    contribPct, referrerPct, generalPct, debtPct,
+    referredRate, monthlyDraw, annualYield, loops, ltv, reserveThreshold,
+  } = params;
+
+  const loopMult = computeLoopMultiplier(ltv, loops);
+  const yieldRate = annualYield / 100 / 12;
+  let pool = 0, debt = 0, cumContrib = 0, cumRef = 0;
+  let opsStarted = !withThreshold;
+  const data = [];
+
+  for (let t = 1; t <= MONTHS; t++) {
+    const supporters = getSupporters(t, scenario, params);
+    const donations = supporters * avgDonation;
+    const effectiveCapital = pool * loopMult;
+    const rawYield = effectiveCapital * yieldRate;
+
+    if (withThreshold && !opsStarted && pool >= reserveThreshold) opsStarted = true;
+
+    const newLoan = opsStarted ? Math.max(0, monthlyDraw - rawYield) : 0;
+    const excessYield = opsStarted ? Math.max(0, rawYield - monthlyDraw) : rawYield;
+
+    const contribAmt = donations * (contribPct / 100);
+    const refAmt = donations * (referredRate / 100) * (referrerPct / 100);
+    const refNonRefAmt = donations * (1 - referredRate / 100) * (referrerPct / 100);
+    const genAmt = donations * (generalPct / 100);
+    const debtRepayAmt = donations * (debtPct / 100);
+
+    const debtIsActive = debt > 0 || newLoan > 0;
+    const actualDebtRepay = debtIsActive ? debtRepayAmt : 0;
+    const debtBonusPool = debtIsActive ? 0 : debtRepayAmt;
+
+    debt = Math.max(0, debt + newLoan - actualDebtRepay);
+    const poolInflow = contribAmt + refAmt + refNonRefAmt + genAmt + debtBonusPool + excessYield;
+    pool += poolInflow;
+    cumContrib += contribAmt;
+    cumRef += refAmt;
+
+    data.push({
+      month: t,
+      pool,
+      debt,
+      rawYield,
+      excessYield,
+      newLoan,
+      donations,
+      contribAmt,
+      refAmt,
+      genAmt: genAmt + refNonRefAmt + debtBonusPool,
+      debtRepayAmt: actualDebtRepay,
+      cumContrib,
+      cumRef,
+      generalOwnership: Math.max(0, pool - cumContrib - cumRef),
+      effectiveCapital,
+      supporters: Math.round(supporters),
+    });
+  }
+  return data;
+}
+
+function simulate(params) {
+  const out = {};
+  for (const s of ['flat', 'linear', 'exp']) {
+    out[s] = runScenario(params, s, false);
+    out[`${s}_t`] = runScenario(params, s, true);
+  }
+  return out;
+}
+
+function findMilestones(data, monthlyDraw) {
+  const m = { pool10k: null, pool50k: null, pool100k: null, pool500k: null, pool1m: null,
+    debtRepaid: null, y25: null, y50: null, y75: null, y100: null, fullPotential: null };
+  let prevDebt = Infinity;
+  for (const d of data) {
+    if (!m.pool10k && d.pool >= 10000) m.pool10k = d.month;
+    if (!m.pool50k && d.pool >= 50000) m.pool50k = d.month;
+    if (!m.pool100k && d.pool >= 100000) m.pool100k = d.month;
+    if (!m.pool500k && d.pool >= 500000) m.pool500k = d.month;
+    if (!m.pool1m && d.pool >= 1000000) m.pool1m = d.month;
+    if (!m.debtRepaid && d.debt === 0 && prevDebt > 0 && d.month > 1) m.debtRepaid = d.month;
+    const yRatio = monthlyDraw > 0 ? d.rawYield / monthlyDraw : 0;
+    if (!m.y25 && yRatio >= 0.25) m.y25 = d.month;
+    if (!m.y50 && yRatio >= 0.5) m.y50 = d.month;
+    if (!m.y75 && yRatio >= 0.75) m.y75 = d.month;
+    if (!m.y100 && yRatio >= 1) m.y100 = d.month;
+    if (!m.fullPotential && d.debt === 0 && yRatio >= 1 && d.month > 1) m.fullPotential = d.month;
+    prevDebt = d.debt;
+  }
+  return m;
+}
+
+// ─── FORMATTING ───────────────────────────────────────────────────────────────
+const fmtD = (v) => {
+  if (!isFinite(v) || isNaN(v)) return '$0';
+  const a = Math.abs(v);
+  if (a >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (a >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+  return `$${Math.round(v).toLocaleString()}`;
+};
+const fmtM = (v) => (v ? `Mo. ${v}` : 'Not in 60mo');
+const fmtX = (v) => `${v.toFixed(2)}x`;
+
+// ─── UI PRIMITIVES ────────────────────────────────────────────────────────────
+function Slider({ label, value, onChange, min, max, step = 1, suffix = '', color = 'green', note }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+        <span style={{ fontSize: 12, color: C.muted }}>{label}</span>
+        <span style={{ fontSize: 12, fontWeight: 700, color: color === 'gold' ? C.gold : C.green }}>
+          {value}{suffix}
+        </span>
+      </div>
+      <input type="range" className={color === 'gold' ? 'gold' : ''} min={min} max={max} step={step}
+        value={value} onChange={e => onChange(Number(e.target.value))} />
+      {note && <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>{note}</div>}
+    </div>
+  );
+}
+
+function NumInput({ label, value, onChange, min = 0, max, prefix = '', suffix = '', step = 1 }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 12, color: C.muted, marginBottom: 5 }}>{label}</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {prefix && <span style={{ color: C.muted, fontSize: 13 }}>{prefix}</span>}
+        <input type="number" min={min} max={max} step={step} value={value}
+          onChange={e => onChange(Number(e.target.value))} />
+        {suffix && <span style={{ color: C.muted, fontSize: 13 }}>{suffix}</span>}
+      </div>
+    </div>
+  );
+}
+
+function SectionCard({ title, children, accent }) {
+  return (
+    <div style={{
+      background: C.bgCard,
+      border: `1px solid ${accent || C.border}`,
+      borderRadius: 10,
+      padding: '14px 16px',
+      marginBottom: 12,
+    }}>
+      {title && <div style={{ fontSize: 11, fontWeight: 700, color: C.muted, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 12 }}>{title}</div>}
+      {children}
+    </div>
+  );
+}
+
+function ChartCard({ title, children, prominent }) {
+  return (
+    <div style={{
+      background: C.bgCard,
+      border: `1px solid ${prominent ? C.greenMid : C.border}`,
+      borderRadius: 10,
+      padding: '16px 12px 8px',
+      marginBottom: 14,
+      boxShadow: prominent ? `0 0 20px rgba(82,183,136,0.12)` : 'none',
+    }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: prominent ? C.green : C.muted, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 10 }}>
+        {prominent && '★ '}{title}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Badge({ color, label }) {
+  const colors = { green: ['#052e1c', '#52B788'], red: ['#2a0a0a', '#EF4444'], yellow: ['#2a1f00', '#FBBF24'] };
+  const [bg, fg] = colors[color] || colors.green;
+  return <span style={{ background: bg, color: fg, borderRadius: 6, padding: '3px 8px', fontSize: 12, fontWeight: 700 }}>{label}</span>;
+}
+
+function CustomTooltip({ active, payload, label, prefix = '$' }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div style={{ background: '#0F1C11', border: `1px solid ${C.border}`, borderRadius: 8, padding: '10px 14px', fontSize: 12 }}>
+      <div style={{ color: C.muted, marginBottom: 6 }}>Month {label}</div>
+      {payload.map((p, i) => (
+        <div key={i} style={{ color: p.color, marginBottom: 2 }}>
+          <span style={{ marginRight: 8 }}>{p.name}:</span>
+          <strong>{prefix === '$' ? fmtD(p.value) : `${p.value?.toFixed?.(1)}%`}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── LOOP EXPLAINER ───────────────────────────────────────────────────────────
+function LoopExplainer({ expanded, onToggle, ltv, loops, mult }) {
+  const l = ltv / 100;
+  const steps = Array.from({ length: loops + 1 }, (_, i) => ({
+    n: i,
+    capital: (1 - Math.pow(l, i + 1)) / (1 - l),
+  }));
+  return (
+    <div style={{ marginTop: 8 }}>
+      <button onClick={onToggle} style={{
+        background: 'none', border: `1px solid ${C.border}`, borderRadius: 6,
+        color: C.muted, fontSize: 11, cursor: 'pointer', padding: '4px 10px', width: '100%', textAlign: 'left',
+      }}>
+        {expanded ? '▾' : '▸'} How looping works
+      </button>
+      {expanded && (
+        <div style={{ marginTop: 10, fontSize: 11, color: C.muted, lineHeight: 1.7 }}>
+          <p>Alchemix v3 lets you borrow up to <strong style={{ color: C.gold }}>{ltv}% LTV</strong> against your deposited collateral. Re-depositing the borrowed amount as new collateral lets you loop, compounding your yield base.</p>
+          <p style={{ marginTop: 8 }}>Formula: <code style={{ color: C.green }}>capital × (1 − LTV^(n+1)) / (1 − LTV)</code></p>
+          <table style={{ marginTop: 10, width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr>
+                {['Loops', 'Multiplier', 'Effective on $100K'].map(h => (
+                  <th key={h} style={{ textAlign: 'left', paddingBottom: 4, color: C.muted, fontWeight: 600 }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map(({ n, capital }) => (
+                <tr key={n} style={{ background: n === loops ? '#1a2e1c' : 'none' }}>
+                  <td style={{ color: n === loops ? C.green : C.muted, padding: '2px 0' }}>{n}</td>
+                  <td style={{ color: n === loops ? C.green : C.muted }}>{fmtX(capital)}</td>
+                  <td style={{ color: n === loops ? C.green : C.muted }}>{fmtD(100000 * capital)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p style={{ marginTop: 8, color: C.green }}>At {ltv}% LTV with {loops} loops: every $1 deposited becomes {fmtX(mult)} of yield-generating capital.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── SUMMARY BANNER ───────────────────────────────────────────────────────────
+function SummaryBanner({ milestones, loopMult, monthlyDraw, simResults }) {
+  const expB = milestones.exp.y100;
+  const linB = milestones.linear.y100;
+  const flatB = milestones.flat.y100;
+  const fastest = expB ? { name: 'exponential', month: expB } : linB ? { name: 'linear', month: linB } : flatB ? { name: 'flat', month: flatB } : null;
+  const debtMo = milestones.exp.debtRepaid || milestones.linear.debtRepaid || milestones.flat.debtRepaid;
+  const lastPool = simResults.linear[MONTHS - 1].pool;
+  const effCap = lastPool * loopMult;
+
+  return (
+    <div style={{
+      background: 'linear-gradient(135deg, #0F2015 0%, #162B1A 50%, #0F2015 100%)',
+      border: `1px solid ${C.greenMid}`,
+      borderRadius: 12,
+      padding: '18px 24px',
+      margin: '16px 16px 8px',
+      boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
+    }}>
+      <div style={{ fontSize: 11, color: C.muted, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 8 }}>
+        Live Summary
+      </div>
+      <p style={{ fontSize: 14, lineHeight: 1.8, color: C.offWhite }}>
+        At current settings, the pool reaches yield-funded operations in approximately{' '}
+        <strong style={{ color: C.gold }}>
+          {fastest ? `month ${fastest.month}` : 'beyond 60 months'}
+        </strong>{' '}
+        under the <strong style={{ color: C.teal }}>{fastest?.name || 'fastest'}</strong> growth scenario
+        {debtMo ? <>, with debt fully repaid by <strong style={{ color: C.green }}>month {debtMo}</strong></> : ''}.{' '}
+        The looping strategy produces an effective capital multiplier of{' '}
+        <strong style={{ color: C.gold }}>{fmtX(loopMult)}</strong>, turning every{' '}
+        <strong style={{ color: C.green }}>$1</strong> deposited into{' '}
+        <strong style={{ color: C.gold }}>{fmtX(loopMult)}</strong> of yield-generating potential.{' '}
+        By month 60 (linear), the pool reaches <strong style={{ color: C.green }}>{fmtD(lastPool)}</strong>{' '}
+        with <strong style={{ color: C.teal }}>{fmtD(effCap)}</strong> effective capital working for the mission.
+      </p>
+    </div>
+  );
+}
+
+// ─── POOL VALUE CHART ─────────────────────────────────────────────────────────
+function PoolChart({ chartData, reserveEnabled }) {
+  return (
+    <ChartCard title="Pool Value Over Time">
+      <ResponsiveContainer width="100%" height={220}>
+        <LineChart data={chartData} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1E3322" />
+          <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 11 }} tickLine={false} />
+          <YAxis tickFormatter={fmtD} tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} width={60} />
+          <Tooltip content={<CustomTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+          <Line type="monotone" dataKey="flat" name="Flat" stroke={C.flat} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="linear" name="Linear" stroke={C.linear} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="exp" name="Exponential" stroke={C.exp} strokeWidth={2} dot={false} />
+          {reserveEnabled && <>
+            <Line type="monotone" dataKey="flat_t" name="Flat (reserve)" stroke={C.flat} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+            <Line type="monotone" dataKey="linear_t" name="Linear (reserve)" stroke={C.linear} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+            <Line type="monotone" dataKey="exp_t" name="Exp (reserve)" stroke={C.exp} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+          </>}
+        </LineChart>
+      </ResponsiveContainer>
+    </ChartCard>
+  );
+}
+
+// ─── DEBT CHART ───────────────────────────────────────────────────────────────
+function DebtChart({ chartData, reserveEnabled }) {
+  return (
+    <ChartCard title="Outstanding Debt Over Time">
+      <ResponsiveContainer width="100%" height={200}>
+        <LineChart data={chartData} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1E3322" />
+          <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 11 }} tickLine={false} />
+          <YAxis tickFormatter={fmtD} tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} width={60} />
+          <Tooltip content={<CustomTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+          <Line type="monotone" dataKey="flat_debt" name="Flat" stroke={C.flat} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="linear_debt" name="Linear" stroke={C.linear} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="exp_debt" name="Exponential" stroke={C.exp} strokeWidth={2} dot={false} />
+          {reserveEnabled && <>
+            <Line type="monotone" dataKey="flat_debt_t" name="Flat (reserve)" stroke={C.flat} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+            <Line type="monotone" dataKey="linear_debt_t" name="Linear (reserve)" stroke={C.linear} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+            <Line type="monotone" dataKey="exp_debt_t" name="Exp (reserve)" stroke={C.exp} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+          </>}
+        </LineChart>
+      </ResponsiveContainer>
+    </ChartCard>
+  );
+}
+
+// ─── BREAKEVEN CHART ──────────────────────────────────────────────────────────
+function BreakevenChart({ chartData, monthlyDraw }) {
+  return (
+    <ChartCard title="Breakeven — When Yield Covers Operations" prominent>
+      <div style={{ fontSize: 11, color: C.muted, marginBottom: 8 }}>
+        Target: <strong style={{ color: C.gold }}>{fmtD(monthlyDraw)}/mo</strong> — watch where each scenario's monthly yield crosses this line
+      </div>
+      <ResponsiveContainer width="100%" height={250}>
+        <LineChart data={chartData} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1E3322" />
+          <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 11 }} tickLine={false} />
+          <YAxis tickFormatter={fmtD} tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} width={60} />
+          <Tooltip content={<CustomTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+          <ReferenceLine y={monthlyDraw} stroke={C.gold} strokeDasharray="4 4" strokeWidth={2}
+            label={{ value: 'Break-even target', fill: C.gold, fontSize: 11, position: 'insideTopRight' }} />
+          <Line type="monotone" dataKey="flat_yield" name="Flat yield" stroke={C.flat} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="linear_yield" name="Linear yield" stroke={C.linear} strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="exp_yield" name="Exp yield" stroke={C.exp} strokeWidth={2.5} dot={false} />
+        </LineChart>
+      </ResponsiveContainer>
+    </ChartCard>
+  );
+}
+
+// ─── DONATION BREAKDOWN ───────────────────────────────────────────────────────
+function DonationBreakdown({ chartData }) {
+  return (
+    <ChartCard title="Monthly Donation Breakdown (Linear Scenario)">
+      <ResponsiveContainer width="100%" height={200}>
+        <BarChart data={chartData} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1E3322" />
+          <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 11 }} tickLine={false} />
+          <YAxis tickFormatter={fmtD} tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} width={60} />
+          <Tooltip content={<CustomTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+          <Bar dataKey="contrib" name="Contributor" stackId="d" fill={C.linear} />
+          <Bar dataKey="referrer" name="Referrer" stackId="d" fill={C.gold} />
+          <Bar dataKey="general" name="General Pool" stackId="d" fill={C.teal} />
+          <Bar dataKey="debt" name="Debt Repayment" stackId="d" fill="#6B8F6E" />
+        </BarChart>
+      </ResponsiveContainer>
+    </ChartCard>
+  );
+}
+
+// ─── OWNERSHIP DISTRIBUTION ───────────────────────────────────────────────────
+function OwnershipChart({ chartData }) {
+  return (
+    <ChartCard title="Ownership Distribution Over Time (Linear Scenario)">
+      <ResponsiveContainer width="100%" height={200}>
+        <AreaChart data={chartData} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1E3322" />
+          <XAxis dataKey="month" tick={{ fill: C.muted, fontSize: 11 }} tickLine={false} />
+          <YAxis tickFormatter={fmtD} tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} width={60} />
+          <Tooltip content={<CustomTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+          <Area type="monotone" dataKey="general" name="General / Yield" stackId="o" stroke={C.teal} fill={C.teal} fillOpacity={0.5} />
+          <Area type="monotone" dataKey="referrer" name="Referrer" stackId="o" stroke={C.gold} fill={C.gold} fillOpacity={0.6} />
+          <Area type="monotone" dataKey="contributor" name="Contributor" stackId="o" stroke={C.linear} fill={C.linear} fillOpacity={0.7} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </ChartCard>
+  );
+}
+
+// ─── LOOP STRATEGY PANEL ──────────────────────────────────────────────────────
+function LoopPanel({ loops, loopMult, ltv, currentPool, annualYield }) {
+  const effectiveCap = currentPool * loopMult;
+  const annualYieldDollars = effectiveCap * (annualYield / 100);
+  const monthlyYieldDollars = annualYieldDollars / 12;
+
+  const rows = [
+    ['Loops chosen', loops],
+    ['Effective multiplier', fmtX(loopMult)],
+    ['LTV', `${ltv}%`],
+    ['Pool (deposited)', fmtD(currentPool)],
+    ['Effective capital', fmtD(effectiveCap)],
+    ['Est. annual yield', fmtD(annualYieldDollars)],
+    ['Est. monthly yield', fmtD(monthlyYieldDollars)],
+  ];
+
+  return (
+    <ChartCard title="Loop Strategy Summary">
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 12px' }}>
+        {rows.map(([k, v]) => (
+          <React.Fragment key={k}>
+            <span style={{ fontSize: 11, color: C.muted }}>{k}</span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: C.green }}>{v}</span>
+          </React.Fragment>
+        ))}
+      </div>
+    </ChartCard>
+  );
+}
+
+// ─── MILESTONE PANEL ─────────────────────────────────────────────────────────
+function MilestonePanel({ milestones }) {
+  const rows = [
+    ['Pool → $10K', 'pool10k'],
+    ['Pool → $50K', 'pool50k'],
+    ['Pool → $100K', 'pool100k'],
+    ['Pool → $500K', 'pool500k'],
+    ['Pool → $1M', 'pool1m'],
+    ['Debt fully repaid', 'debtRepaid'],
+    ['Yield covers 25%', 'y25'],
+    ['Yield covers 50%', 'y50'],
+    ['Yield covers 75%', 'y75'],
+    ['Yield covers 100%', 'y100'],
+    ['Full potential reached', 'fullPotential'],
+  ];
+
+  return (
+    <ChartCard title="Milestone Timeline">
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+          <thead>
+            <tr>
+              {['Milestone', 'Flat', 'Linear', 'Exp'].map(h => (
+                <th key={h} style={{ textAlign: 'left', color: C.muted, paddingBottom: 8, paddingRight: 12, fontWeight: 600 }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, key]) => (
+              <tr key={key} style={{ borderTop: `1px solid #1E3322` }}>
+                <td style={{ color: C.muted, padding: '5px 12px 5px 0', whiteSpace: 'nowrap' }}>{label}</td>
+                {['flat', 'linear', 'exp'].map((s, i) => {
+                  const val = milestones[s][key];
+                  const color = i === 0 ? C.flat : i === 1 ? C.linear : C.exp;
+                  return (
+                    <td key={s} style={{ color: val ? color : '#3a5040', padding: '5px 12px 5px 0', fontWeight: val ? 700 : 400 }}>
+                      {val ? `Mo. ${val}` : '—'}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </ChartCard>
+  );
+}
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+function App() {
+  const [supporters, setSupporters] = useState(100);
+  const [avgDonation, setAvgDonation] = useState(15);
+  const [monthlyAdd, setMonthlyAdd] = useState(20);
+  const [expGrowthRate, setExpGrowthRate] = useState(5);
+  const [contribPct, setContribPct] = useState(25);
+  const [referrerPct, setReferrerPct] = useState(10);
+  const [debtPct, setDebtPct] = useState(25);
+  const [referredRate, setReferredRate] = useState(30);
+  const [monthlyDraw, setMonthlyDraw] = useState(5000);
+  const [annualYield, setAnnualYield] = useState(5);
+  const [ltv, setLtv] = useState(90);
+  const [riskTolerance, setRiskTolerance] = useState('moderate');
+  const [reserveEnabled, setReserveEnabled] = useState(false);
+  const [reserveThreshold, setReserveThreshold] = useState(50000);
+  const [loopExpanded, setLoopExpanded] = useState(false);
+
+  const generalPct = Math.max(0, 100 - contribPct - referrerPct - debtPct);
+  const allocSum = contribPct + referrerPct + generalPct + debtPct;
+  const allocWarning = allocSum < 99.9 || generalPct < 0;
+  const loops = getLoopCount(riskTolerance);
+  const loopMult = computeLoopMultiplier(ltv, loops);
+
+  const params = useMemo(() => ({
+    initialSupporters: supporters, avgDonation, monthlyAdd, expGrowthRate,
+    contribPct, referrerPct, generalPct, debtPct,
+    referredRate, monthlyDraw, annualYield, loops, ltv, reserveThreshold,
+  }), [supporters, avgDonation, monthlyAdd, expGrowthRate, contribPct, referrerPct, generalPct, debtPct, referredRate, monthlyDraw, annualYield, loops, ltv, reserveThreshold]);
+
+  const sim = useMemo(() => simulate(params), [params]);
+
+  // Sustainability indicator for linear scenario, month 12
+  const sustainIdx = Math.min(11, MONTHS - 1);
+  const linRepay = sim.linear[sustainIdx].debtRepayAmt;
+  const sustainStatus = linRepay > monthlyDraw * 1.05 ? 'green' : linRepay > monthlyDraw * 0.9 ? 'yellow' : 'red';
+  const sustainLabel = sustainStatus === 'green' ? '🟢 Sustainable — repayment outpaces draws' : sustainStatus === 'yellow' ? '🟡 Neutral — roughly balanced' : '🔴 Growing — debt exceeds repayment';
+
+  // Pool chart data
+  const poolChartData = useMemo(() => Array.from({ length: MONTHS }, (_, i) => ({
+    month: i + 1,
+    flat: sim.flat[i].pool,
+    linear: sim.linear[i].pool,
+    exp: sim.exp[i].pool,
+    flat_t: sim.flat_t[i].pool,
+    linear_t: sim.linear_t[i].pool,
+    exp_t: sim.exp_t[i].pool,
+  })), [sim]);
+
+  // Debt chart data
+  const debtChartData = useMemo(() => Array.from({ length: MONTHS }, (_, i) => ({
+    month: i + 1,
+    flat_debt: sim.flat[i].debt,
+    linear_debt: sim.linear[i].debt,
+    exp_debt: sim.exp[i].debt,
+    flat_debt_t: sim.flat_t[i].debt,
+    linear_debt_t: sim.linear_t[i].debt,
+    exp_debt_t: sim.exp_t[i].debt,
+  })), [sim]);
+
+  // Breakeven chart data (monthly yield per scenario)
+  const breakevenData = useMemo(() => Array.from({ length: MONTHS }, (_, i) => ({
+    month: i + 1,
+    flat_yield: sim.flat[i].rawYield,
+    linear_yield: sim.linear[i].rawYield,
+    exp_yield: sim.exp[i].rawYield,
+  })), [sim]);
+
+  // Donation breakdown (linear scenario, every 3rd month for readability)
+  const donationData = useMemo(() => sim.linear.filter((_, i) => i % 3 === 0).map(d => ({
+    month: d.month,
+    contrib: d.contribAmt,
+    referrer: d.refAmt,
+    general: d.genAmt,
+    debt: d.debtRepayAmt,
+  })), [sim]);
+
+  // Ownership distribution (linear)
+  const ownershipData = useMemo(() => sim.linear.filter((_, i) => i % 2 === 0).map(d => ({
+    month: d.month,
+    contributor: d.cumContrib,
+    referrer: d.cumRef,
+    general: d.generalOwnership,
+  })), [sim]);
+
+  // Milestones
+  const milestones = useMemo(() => ({
+    flat: findMilestones(sim.flat, monthlyDraw),
+    linear: findMilestones(sim.linear, monthlyDraw),
+    exp: findMilestones(sim.exp, monthlyDraw),
+  }), [sim, monthlyDraw]);
+
+  // Current pool for loop panel (linear, month 12)
+  const currentPool = sim.linear[Math.min(11, MONTHS - 1)].pool;
+
+  const sidebarStyle = {
+    width: 300,
+    minWidth: 260,
+    maxHeight: 'calc(100vh - 60px)',
+    overflowY: 'auto',
+    position: 'sticky',
+    top: 0,
+    padding: '8px 12px',
+    flexShrink: 0,
+    className: 'sidebar',
+  };
+
+  return (
+    <div style={{ minHeight: '100vh', background: C.bg }}>
+      {/* Header */}
+      <div style={{
+        background: 'linear-gradient(90deg, #0D1B0F 0%, #162B1A 50%, #0D1B0F 100%)',
+        borderBottom: `1px solid ${C.border}`,
+        padding: '14px 20px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+      }}>
+        <div>
+          <h1 style={{ fontSize: 18, fontWeight: 800, color: C.green, letterSpacing: '-0.02em' }}>
+            Collective Wealth Stewardship Pool
+          </h1>
+          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>
+            DeFi-powered mission funding simulator · 60-month horizon
+          </div>
+        </div>
+        <div style={{ marginLeft: 'auto' }}>
+          <Badge color={sustainStatus} label={sustainLabel} />
+        </div>
+      </div>
+
+      {/* Summary Banner */}
+      <SummaryBanner milestones={milestones} loopMult={loopMult} monthlyDraw={monthlyDraw} simResults={sim} />
+
+      {/* Main Layout */}
+      <div className="layout" style={{ display: 'flex', gap: 0, alignItems: 'flex-start', padding: '0 8px 20px' }}>
+
+        {/* ── LEFT SIDEBAR ── */}
+        <div className="sidebar" style={sidebarStyle}>
+
+          {/* Supporter Base */}
+          <SectionCard title="Supporter Base">
+            <Slider label="Starting supporters" value={supporters} onChange={setSupporters} min={10} max={10000} step={10} />
+            <NumInput label="Avg monthly donation" value={avgDonation} onChange={setAvgDonation} min={1} max={500} prefix="$" />
+            <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>Growth model (all shown simultaneously)</div>
+            <Slider label="Linear: new supporters/month" value={monthlyAdd} onChange={setMonthlyAdd} min={0} max={500} step={5} suffix="/mo" />
+            <Slider label="Exponential: monthly growth rate" value={expGrowthRate} onChange={setExpGrowthRate} min={0} max={30} step={0.5} suffix="%" />
+            <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>
+              Mo. 12 supporters — Flat: {Math.round(supporters).toLocaleString()} · Linear: {Math.round(supporters + 12*monthlyAdd).toLocaleString()} · Exp: {Math.round(supporters * Math.pow(1+expGrowthRate/100, 12)).toLocaleString()}
+            </div>
+          </SectionCard>
+
+          {/* Donation Allocation */}
+          <SectionCard title="Donation Allocation" accent={allocWarning ? C.red : C.border}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
+              <span style={{ fontSize: 11, color: C.muted }}>Total</span>
+              <span style={{ fontSize: 13, fontWeight: 800, color: allocWarning ? C.red : C.green }}>
+                {allocSum.toFixed(0)}%
+              </span>
+            </div>
+            {allocWarning && <div style={{ background: '#2a0a0a', border: '1px solid #EF4444', borderRadius: 6, padding: '6px 10px', fontSize: 11, color: C.red, marginBottom: 10 }}>
+              ⚠ Sliders exceed 100%. Reduce other sliders — General Pool Growth is at minimum (0%).
+            </div>}
+            <Slider label={`Contributor Shares — ${contribPct}%`} value={contribPct} onChange={setContribPct} min={0} max={90} suffix="%" />
+            <Slider label={`Referrer Shares — ${referrerPct}%`} value={referrerPct} onChange={setReferrerPct} min={0} max={90} suffix="%" color="gold" />
+            <div style={{ background: '#1E3322', borderRadius: 6, padding: '8px 10px', marginBottom: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 11, color: C.muted }}>General Pool Growth (auto)</span>
+                <span style={{ fontSize: 13, fontWeight: 800, color: C.teal }}>{generalPct.toFixed(0)}%</span>
+              </div>
+              <div style={{ fontSize: 10, color: C.muted, marginTop: 3 }}>Auto-adjusts to balance to 100%</div>
+            </div>
+            <Slider label={`Debt Repayment — ${debtPct}%`} value={debtPct} onChange={setDebtPct} min={0} max={90} suffix="%" />
+          </SectionCard>
+
+          {/* Referral Settings */}
+          <SectionCard title="Referral Settings">
+            <Slider label="% of supporters who were referred" value={referredRate} onChange={setReferredRate} min={0} max={100} suffix="%" color="gold" />
+          </SectionCard>
+
+          {/* Operational Loan */}
+          <SectionCard title="Operational Loan Draw">
+            <NumInput label="Monthly operational draw" value={monthlyDraw} onChange={setMonthlyDraw} min={0} max={500000} step={500} prefix="$" />
+            <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>
+              Monthly repayment (linear, mo.12): <strong style={{ color: C.green }}>{fmtD(sim.linear[11].debtRepayAmt)}</strong>
+            </div>
+          </SectionCard>
+
+          {/* Alchemix Parameters */}
+          <SectionCard title="Alchemix Loop Strategy">
+            <Slider label="Annual yield %" value={annualYield} onChange={setAnnualYield} min={1} max={15} step={0.5} suffix="%" />
+            <Slider label="LTV ratio" value={ltv} onChange={setLtv} min={50} max={90} suffix="%" color="gold" />
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Risk tolerance</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {['conservative', 'moderate', 'aggressive'].map(r => (
+                  <button key={r} onClick={() => setRiskTolerance(r)} style={{
+                    flex: 1, padding: '6px 0', borderRadius: 6, cursor: 'pointer', fontSize: 11, fontWeight: 700,
+                    background: riskTolerance === r ? C.greenDark : '#1E3322',
+                    border: `1px solid ${riskTolerance === r ? C.green : C.border}`,
+                    color: riskTolerance === r ? C.green : C.muted,
+                    textTransform: 'capitalize',
+                  }}>{r.slice(0, 4) === 'cons' ? 'Safe' : r.slice(0, 4) === 'mode' ? 'Mid' : 'High'}</button>
+                ))}
+              </div>
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 6 }}>
+                {loops} loops · {fmtX(loopMult)} multiplier · {riskTolerance}
+              </div>
+            </div>
+            <LoopExplainer expanded={loopExpanded} onToggle={() => setLoopExpanded(v => !v)} ltv={ltv} loops={loops} mult={loopMult} />
+          </SectionCard>
+
+          {/* Reserve Threshold */}
+          <SectionCard title="Reserve Threshold">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+              <button onClick={() => setReserveEnabled(v => !v)} style={{
+                padding: '6px 14px', borderRadius: 20, cursor: 'pointer', fontSize: 12, fontWeight: 700,
+                background: reserveEnabled ? C.greenDark : '#1E3322',
+                border: `1px solid ${reserveEnabled ? C.green : C.border}`,
+                color: reserveEnabled ? C.green : C.muted,
+              }}>
+                {reserveEnabled ? '● ON' : '○ OFF'}
+              </button>
+              <span style={{ fontSize: 11, color: C.muted }}>
+                {reserveEnabled ? 'Loans start once pool hits threshold' : 'Loans start immediately'}
+              </span>
+            </div>
+            {reserveEnabled && (
+              <NumInput label="Min pool size before ops begin" value={reserveThreshold} onChange={setReserveThreshold} min={0} max={2000000} step={5000} prefix="$" />
+            )}
+            {reserveEnabled && (
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>
+                Dashed lines on charts show reserve-threshold scenario
+              </div>
+            )}
+          </SectionCard>
+        </div>
+
+        {/* ── CHARTS AREA ── */}
+        <div style={{ flex: 1, minWidth: 0, padding: '0 8px' }}>
+
+          {/* Row 1: Pool + Debt */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 0 }}>
+            <PoolChart chartData={poolChartData} reserveEnabled={reserveEnabled} />
+            <DebtChart chartData={debtChartData} reserveEnabled={reserveEnabled} />
+          </div>
+
+          {/* Breakeven (prominent) */}
+          <BreakevenChart chartData={breakevenData} monthlyDraw={monthlyDraw} />
+
+          {/* Row 3: Donations + Ownership */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <DonationBreakdown chartData={donationData} />
+            <OwnershipChart chartData={ownershipData} />
+          </div>
+
+          {/* Row 4: Loop Panel + Milestones */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+            <LoopPanel loops={loops} loopMult={loopMult} ltv={ltv} currentPool={currentPool} annualYield={annualYield} />
+            <MilestonePanel milestones={milestones} />
+          </div>
+
+          {/* Scenario legend */}
+          <div style={{
+            display: 'flex', gap: 20, padding: '12px 16px',
+            background: C.bgCard, borderRadius: 8, border: `1px solid ${C.border}`,
+            fontSize: 11, color: C.muted, alignItems: 'center',
+          }}>
+            <span style={{ fontWeight: 700, marginRight: 4 }}>Scenarios:</span>
+            {[['Flat', C.flat], ['Linear', C.linear], ['Exponential', C.exp]].map(([n, c]) => (
+              <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ width: 20, height: 3, background: c, borderRadius: 2, display: 'inline-block' }} />
+                <span style={{ color: c }}>{n}</span>
+              </span>
+            ))}
+            {reserveEnabled && <span style={{ color: C.muted }}>· Dashed = with reserve threshold</span>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+  </script>
+</body>
+</html>
